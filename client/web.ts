@@ -33,6 +33,7 @@ interface Fiber {
 declare const document: {
   body: object;
   activeElement: unknown;
+  hasFocus(): boolean;
   querySelectorAll(selector: string): ArrayLike<Field>;
   addEventListener(type: string, fn: (event: NativeEvent) => void, capture: boolean): void;
   removeEventListener(type: string, fn: (event: NativeEvent) => void, capture: boolean): void;
@@ -59,6 +60,8 @@ export function connectTabHint(options: HintOptions): () => void {
   const hint = options.text + "  [" + options.tabLabel + "]";
   const originals = new Map<Field, string | null>();
   let frame: number | undefined;
+  let heldField: Field | undefined;
+  let repeatTimer: ReturnType<typeof setTimeout> | undefined;
 
   function restore(field: Field): void {
     const original = originals.get(field);
@@ -89,16 +92,49 @@ export function connectTabHint(options: HintOptions): () => void {
     if (frame === undefined) frame = requestAnimationFrame(sync);
   }
 
+  function stopRepeating(): void {
+    if (repeatTimer !== undefined) clearTimeout(repeatTimer);
+    repeatTimer = undefined;
+    heldField = undefined;
+  }
+
+  function isFocusedComposer(field: Field): boolean {
+    return originals.has(field) && field === document.activeElement && !field.disabled && !field.readOnly &&
+      agentIdOf(field) === options.agentId;
+  }
+
+  function repeat(): void {
+    if (!heldField || !document.hasFocus() || !isFocusedComposer(heldField) || !options.insert()) {
+      stopRepeating();
+      return;
+    }
+    repeatTimer = setTimeout(repeat, 180);
+  }
+
   function onKey(event: NativeEvent): void {
     if (
-      event.key !== "Tab" || event.defaultPrevented || event.isComposing || event.repeat ||
+      event.key !== "Tab" || event.defaultPrevented || event.isComposing ||
       event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
-    ) return;
+    ) {
+      stopRepeating();
+      return;
+    }
     const field = event.target as Field;
-    if (!originals.has(field) || field !== document.activeElement || field.disabled || field.readOnly ||
-      agentIdOf(field) !== options.agentId || !options.insert()) return;
+    if (!isFocusedComposer(field)) return;
+    if (event.repeat) {
+      if (heldField !== field) return;
+    } else {
+      stopRepeating();
+      if (!options.insert()) return;
+      heldField = field;
+      repeatTimer = setTimeout(repeat, 450);
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
+  }
+
+  function onKeyUp(event: NativeEvent): void {
+    if (event.key === "Tab") stopRepeating();
   }
 
   const observer = new MutationObserver(schedule);
@@ -107,11 +143,16 @@ export function connectTabHint(options: HintOptions): () => void {
     attributeFilter: ["placeholder", "style", "disabled", "readonly", "class"],
   });
   document.addEventListener("keydown", onKey, true);
+  document.addEventListener("keyup", onKeyUp, true);
+  document.addEventListener("blur", stopRepeating, true);
   sync();
   return () => {
+    stopRepeating();
     observer.disconnect();
     if (frame !== undefined) cancelAnimationFrame(frame);
     document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("keyup", onKeyUp, true);
+    document.removeEventListener("blur", stopRepeating, true);
     for (const field of originals.keys()) restore(field);
     options.setInline(false);
   };

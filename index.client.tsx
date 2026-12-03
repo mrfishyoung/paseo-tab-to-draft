@@ -7,26 +7,35 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, Text } from "react-native";
 import { connectTabHint } from "./client/web";
 import {
-  composerSuggestionSchema, FOLLOW_UP_KIND, FOLLOW_UP_METADATA, followUpSchema, type FollowUp,
+  composerStateSchema, composerSuggestionSchema, FOLLOW_UP_KIND, FOLLOW_UP_METADATA, followUpSchema, type FollowUp,
 } from "./shared/follow-up";
 
 const messages = defineTranslations({ resources: {
-  en: { tab: "Tab to insert", insert: "Insert suggestion" },
-  "zh-CN": { tab: "Tab 填入", insert: "填入建议" },
+  en: { tab: "Tab to insert", insert: "Insert suggestion", generating: "Generating suggestion…" },
+  "zh-CN": { tab: "Tab 填入", insert: "填入建议", generating: "正在生成建议…" },
 } });
 
-function ComposerSuggestion({ layout }: PluginComposerItemProps) {
+function ComposerSuggestion({ layout, theme }: PluginComposerItemProps) {
   const composer = useComposer();
   const { t } = useTranslation(messages);
   const tabLabel = t("tab");
-  const parsed = composerSuggestionSchema.safeParse(composer.agent.metadata[FOLLOW_UP_METADATA]);
-  const draft = parsed.success ? parsed.data : undefined;
-  const matches = draft && composer.agent.provider === draft.provider && composer.agent.model === draft.model;
-  const agentId = matches ? draft.agentId : undefined;
-  const text = matches ? draft.text : undefined;
+  const parsed = composerStateSchema.safeParse(composer.agent.metadata[FOLLOW_UP_METADATA]);
+  const state = parsed.success && composer.agent.provider === parsed.data.provider &&
+    composer.agent.model === parsed.data.model ? parsed.data : undefined;
+  const draft = state?.state === "ready" ? state : undefined;
+  const generating = state?.state === "generating" ? state : undefined;
+  const expiresAt = generating?.expiresAt;
+  const agentId = draft?.agentId;
+  const text = draft?.text;
+  const [expiredAt, setExpiredAt] = useState<number>();
   const [inline, setInline] = useState(false);
   const current = useRef({ composer, agentId, text });
   current.current = { composer, agentId, text };
+  useEffect(() => {
+    if (expiresAt === undefined) return;
+    const timer = setTimeout(() => setExpiredAt(expiresAt), Math.max(0, expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
   useEffect(() => {
     if (!agentId || !text || layout.platform !== "web") return;
     return connectTabHint({
@@ -40,7 +49,13 @@ function ComposerSuggestion({ layout }: PluginComposerItemProps) {
     });
   }, [agentId, layout.platform, tabLabel, text]);
 
-  if (!text || layout.platform !== "web") return null;
+  if (layout.platform !== "web") return null;
+  if (expiresAt !== undefined && expiredAt !== expiresAt && Date.now() < expiresAt) {
+    return <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+      {t("generating")}
+    </Text>;
+  }
+  if (!text) return null;
   return <Action
     title={inline ? tabLabel : t("insert")}
     icon="Keyboard"
